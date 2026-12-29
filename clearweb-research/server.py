@@ -172,7 +172,7 @@ def fetch_public_page(url: str) -> dict | None:
 
 
 class PageText(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "template"}
+    SKIP = {"script", "style", "noscript", "svg", "template", "nav", "header", "footer", "aside", "form"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -307,10 +307,30 @@ def dedupe(results: list[dict]) -> list[dict]:
     return unique
 
 
+STOP_TERMS = {
+    "the", "and", "for", "with", "from", "that", "this", "what", "when", "where", "how", "why",
+    "does", "did", "are", "was", "were", "can", "about", "into", "your", "you",
+}
+
+
 def query_terms(query: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9]{3,}", query.lower()) if w not in {
-        "the", "and", "for", "with", "from", "that", "this", "what", "when", "where", "how", "why",
-    }]
+    return [w for w in re.findall(r"[a-z0-9]{3,}", query.lower()) if w not in STOP_TERMS]
+
+
+def core_terms(query: str) -> list[str]:
+    terms = query_terms(query)
+    specific = [term for term in terms if len(term) >= 7]
+    return specific or terms
+
+
+def term_in(blob: str, term: str) -> bool:
+    if term in blob:
+        return True
+    if term.endswith("s") and len(term) > 4 and term[:-1] in blob:
+        return True
+    if not term.endswith("s") and (term + "s") in blob:
+        return True
+    return False
 
 
 def sentences(text: str) -> list[str]:
@@ -319,7 +339,23 @@ def sentences(text: str) -> list[str]:
     out = []
     for part in parts:
         part = re.sub(r"^[A-Z][a-z]{2}\s+\d{1,2},\s+\d{4}\s*[·|-]\s*", "", part.strip())
-        if 70 <= len(part) <= 280 and part[-1] in ".!?" and "==" not in part:
+        lowered = part.lower()
+        chrome = ("skip to", "cookie", "sign in", "subscribe", "javascript", "privacy policy", "all rights reserved")
+        lowercase_words = sum(1 for word in part.split() if word.islower())
+        if (
+            70 <= len(part) <= 280
+            and part[:1].isupper()
+            and part[-1] in ".!?"
+            and "Photograph by" not in part
+            and not lowered.startswith(("this article", "learn more", "this page", "click here"))
+            and "==" not in part
+            and "|" not in part
+            and "…" not in part
+            and "..." not in part
+            and ".." not in part
+            and lowercase_words >= 6
+            and not any(marker in lowered for marker in chrome)
+        ):
             out.append(part)
     return out
 
@@ -331,8 +367,9 @@ def extractive_brief(query: str, sources: list[dict]) -> str:
         blob = " ".join([source.get("snippet") or "", source.get("excerpt") or ""])
         for sentence in sentences(blob)[:12]:
             lowered = sentence.lower()
-            score = sum(1 for term in terms if term in lowered)
-            if score >= max(1, min(2, len(terms))):
+            score = sum(1 for term in terms if term_in(lowered, term))
+            needed = core_terms(query)
+            if needed and all(term_in(lowered, term) for term in needed) and score >= 1:
                 scored.append((score, idx, sentence))
     scored.sort(key=lambda row: (-row[0], row[1]))
     picked = []
@@ -452,9 +489,27 @@ def relevant_hit(item: dict, terms: list[str]) -> bool:
     if not terms:
         return True
     blob = "{} {}".format(item.get("title") or "", item.get("snippet") or "").lower()
-    hits = sum(1 for term in terms if term in blob)
+    hits = sum(1 for term in terms if term_in(blob, term))
     needed = 1 if len(terms) == 1 else min(2, len(terms))
     return hits >= needed
+
+
+def title_on_topic(item: dict, query: str) -> bool:
+    terms = core_terms(query)
+    if not terms:
+        return True
+    title = (item.get("title") or "").lower()
+    return any(term_in(title, term) for term in terms)
+
+
+def source_on_topic(source: dict, query: str) -> bool:
+    terms = core_terms(query)
+    blob = "{} {} {}".format(
+        source.get("title") or "",
+        source.get("snippet") or "",
+        (source.get("excerpt") or "")[:800],
+    ).lower()
+    return all(term_in(blob, term) for term in terms)
 
 
 def clean_query(query: str) -> str:
@@ -475,31 +530,78 @@ def is_wikipedia(item: dict) -> bool:
 
 def bing_hits(query: str, start: int = 1) -> list[dict]:
     terms = query_terms(query)
-    hits = [item for item in search_bing(query, start=start) if relevant_hit(item, terms) and not is_wikipedia(item)]
+    hits = [
+        item for item in search_bing(query, start=start)
+        if relevant_hit(item, terms) and title_on_topic(item, query) and not is_wikipedia(item)
+    ]
     if hits:
         return hits
     core = " ".join(terms[:6])
     if core and core.lower() != query.lower():
-        hits = [item for item in search_bing(core, start=start) if relevant_hit(item, terms) and not is_wikipedia(item)]
+        hits = [
+            item for item in search_bing(core, start=start)
+            if relevant_hit(item, terms) and title_on_topic(item, query) and not is_wikipedia(item)
+        ]
     return hits
 
 
 def search_once(query: str, start: int = 1) -> list[dict]:
     terms = query_terms(query)
     web = bing_hits(query, start=start)
-    wiki = search_wikipedia(query)[:2] if start == 1 else []
+    wiki = []
+    if start == 1:
+        wiki = [
+            item for item in search_wikipedia(query)
+            if relevant_hit(item, query_terms(query)) and title_on_topic(item, query)
+        ][:2]
     found = dedupe(web + wiki)
     if found:
         return found
     loose = []
     for item in search_bing(query, start=start) + wiki:
+        if not title_on_topic(item, query):
+            continue
         if is_wikipedia(item):
             loose.append(item)
             continue
         blob = "{} {}".format(item.get("title") or "", item.get("snippet") or "").lower()
-        if not terms or any(term in blob for term in terms):
+        needed = core_terms(query) or terms
+        if not needed or all(term_in(blob, term) for term in needed):
             loose.append(item)
     return dedupe(loose)
+
+
+def wikipedia_extlinks(url: str) -> list[dict]:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host.endswith("wikipedia.org") or "/wiki/" not in parsed.path:
+        return []
+    title = unquote(parsed.path.split("/wiki/", 1)[1]).replace("_", " ")
+    api = (
+        "https://{}/w/api.php?action=query&prop=extlinks&ellimit=12"
+        "&redirects=1&format=json&titles={}"
+    ).format(host, quote_plus(title))
+    try:
+        payload = json.loads(http_request(
+            api,
+            headers={"User-Agent": WIKI_AGENT, "Accept": "application/json"},
+        )["text"])
+    except Exception:
+        return []
+    links = []
+    for page in ((payload.get("query") or {}).get("pages") or {}).values():
+        for item in page.get("extlinks") or []:
+            link = item.get("*") or item.get("url") or ""
+            if link.startswith("//"):
+                link = "https:" + link
+            if safe_public_url(link) and "wikipedia.org" not in link and "doi.org" not in link:
+                links.append({
+                    "title": link,
+                    "url": link,
+                    "snippet": "",
+                    "source": "Reference",
+                })
+    return links
 
 
 def wikipedia_extract(url: str) -> str | None:
@@ -535,7 +637,7 @@ def read_hit(item: dict, excerpt_chars: int = 4000) -> dict:
     source["read"] = False
     extract = wikipedia_extract(item["url"])
     if extract:
-        source["excerpt"] = extract[:excerpt_chars]
+        source["excerpt"] = re.sub(r"\s+", " ", re.sub(r"\n+", ". ", extract))[:excerpt_chars]
         source["read"] = True
         return source
     page = fetch_public_page(item["url"])
@@ -544,7 +646,7 @@ def read_hit(item: dict, excerpt_chars: int = 4000) -> dict:
         source["url"] = page["url"]
         if title and len(title) > 3:
             source["title"] = title[:200]
-        source["excerpt"] = re.sub(r"\s+", " ", text)[:excerpt_chars]
+        source["excerpt"] = re.sub(r"\s+", " ", re.sub(r"\n+", ". ", text))[:excerpt_chars]
         source["read"] = bool(text)
     return source
 
@@ -606,12 +708,16 @@ def heuristic_queries(query: str, sources: list[dict], round_no: int) -> list[st
         queries.append(query + " explained")
         return queries[:3]
     queries = []
+    required = core_terms(query)
     for title in followups(query, sources):
-        if title.lower() not in {item.lower() for item in queries}:
+        title_l = title.lower()
+        if required and not all(term_in(title_l, term) for term in required):
+            continue
+        if title_l not in {item.lower() for item in queries}:
             queries.append(title)
-        if len(queries) >= 3:
+        if len(queries) >= 2:
             break
-    if query not in queries:
+    if round_no == 2:
         queries.append(query)
     return queries[:3]
 
@@ -663,14 +769,23 @@ def run_agent(query: str) -> dict:
         steps.append("No API key is set, so the agent is planning the extra searches itself.")
     sources = []
     seen = set()
+    searched = set()
     notes = ""
     for round_no in range(1, 4):
         plan = plan_searches(query, notes, round_no, sources)
         if plan["done"]:
             steps.append("Round {}: stopped because the notes already cover the question.".format(round_no))
             break
-        steps.append("Round {}: {}".format(round_no, "; ".join(plan["queries"])))
-        for index, search in enumerate(plan["queries"]):
+        queries = []
+        for search in plan["queries"]:
+            if search.lower() not in searched:
+                queries.append(search)
+                searched.add(search.lower())
+        if not queries:
+            steps.append("Round {}: stopped because there was no new search to run.".format(round_no))
+            break
+        steps.append("Round {}: {}".format(round_no, "; ".join(queries)))
+        for index, search in enumerate(queries):
             start = 11 if round_no > 1 and search.lower() == query.lower() else 1
             wiki_count = sum(1 for source in sources if is_wikipedia(source))
             for item in search_once(search, start=start)[:8]:
@@ -678,6 +793,8 @@ def run_agent(query: str) -> dict:
                 if key in seen:
                     continue
                 if is_wikipedia(item) and wiki_count >= 4:
+                    continue
+                if not relevant_hit(item, query_terms(query)) or not title_on_topic(item, query):
                     continue
                 seen.add(key)
                 sources.append(read_hit(item))
@@ -692,6 +809,35 @@ def run_agent(query: str) -> dict:
         if sum(1 for source in sources if source.get("read")) >= 12 or len(sources) >= 20:
             break
 
+    if sum(1 for source in sources if not is_wikipedia(source)) < 3:
+        for wiki in [source for source in sources if is_wikipedia(source)][:2]:
+            for item in wikipedia_extlinks(wiki["url"]):
+                key = item["url"].split("#", 1)[0].rstrip("/").lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                source = read_hit(item)
+                if source_on_topic(source, query) or title_on_topic(source, query):
+                    if not title_on_topic(source, query):
+                        source["title"] = wiki["title"]
+                    sources.append(source)
+                if sum(1 for source in sources if not is_wikipedia(source)) >= 6:
+                    break
+            if sum(1 for source in sources if not is_wikipedia(source)) >= 6:
+                break
+        steps.append("Web search was thin, so the agent read references linked from the matching articles.")
+
+    sources = [
+        source for source in sources
+        if title_on_topic(source, query) and (relevant_hit(source, query_terms(query)) or source_on_topic(source, query))
+    ]
+    terms = query_terms(query)
+    strong = [
+        source for source in sources
+        if terms and all(term_in((source.get("title") or "").lower(), term) for term in terms)
+    ]
+    if len(strong) >= 3:
+        sources = strong
     if not sources:
         raise ValueError("The agent did not find public pages for that question.")
 
