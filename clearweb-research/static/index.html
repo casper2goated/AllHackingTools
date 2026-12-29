@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clearweb Research</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <p class="eyebrow">Public internet only</p>
+      <h1>Clearweb Research</h1>
+      <p class="lede">Ask a question, read public pages, and get a sourced briefing. Or upload a picture to find where it appears.</p>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Research modes">
+    <button class="tab is-active" type="button" data-tab="research">Question</button>
+    <button class="tab" type="button" data-tab="image">Image</button>
+  </nav>
+
+  <main>
+    <section id="panel-research" class="panel">
+      <form id="research-form" class="card">
+        <label for="query">Question</label>
+        <textarea id="query" name="query" rows="3" maxlength="300" placeholder="What do you want to look up on the public web?" required></textarea>
+        <div class="row">
+          <button type="submit">Research</button>
+          <p class="hint">Searches public pages, reads the useful ones, and cites them.</p>
+        </div>
+      </form>
+      <p id="research-status" class="status" hidden></p>
+      <article id="research-result" class="results" hidden></article>
+    </section>
+
+    <section id="panel-image" class="panel" hidden>
+      <form id="image-form" class="card">
+        <label for="image">Picture</label>
+        <input id="image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" required>
+        <div class="row">
+          <button type="submit">Look up image</button>
+          <p class="hint">Finds pages and similar pictures. It matches the image itself.</p>
+        </div>
+      </form>
+      <p id="image-status" class="status" hidden></p>
+      <article id="image-result" class="results" hidden></article>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
