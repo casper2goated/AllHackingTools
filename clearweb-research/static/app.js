@@ -42,6 +42,14 @@ function renderResearch(target, data) {
   target.append(el("h2", "", "Briefing"));
   target.append(el("p", "brief", data.briefing || ""));
 
+  if (data.steps && data.steps.length) {
+    target.append(el("h3", "", "Agent steps"));
+    const list = document.createElement("ol");
+    list.className = "steps";
+    data.steps.forEach((step) => list.append(el("li", "", step)));
+    target.append(list);
+  }
+
   if (data.followups && data.followups.length) {
     target.append(el("h3", "", "Follow-up searches"));
     const row = el("div", "followups");
@@ -60,7 +68,10 @@ function renderResearch(target, data) {
   target.append(el("h3", "", "Sources"));
   (data.sources || []).forEach((source, index) => {
     const block = el("div", "source");
+    let host = "";
+    try { host = new URL(source.url).hostname.replace(/^www\./, ""); } catch (error) { host = ""; }
     block.append(el("strong", "", "[" + (index + 1) + "] " + source.title));
+    if (host) block.append(el("span", "meta", " · " + host));
     block.append(document.createElement("br"));
     block.append(link(source.url, source.url));
     if (source.snippet) block.append(el("p", "meta", source.snippet));
@@ -123,7 +134,7 @@ document.getElementById("research-form").addEventListener("submit", async (event
   const query = document.getElementById("query").value.trim();
   const result = document.getElementById("research-result");
   result.hidden = true;
-  setStatus("research-status", "Searching public pages…");
+  setStatus("research-status", "The research agent is searching…");
   try {
     const response = await fetch("/api/research", {
       method: "POST",
