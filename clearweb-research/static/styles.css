@@ -139,6 +139,12 @@ textarea, input[type="file"] {
   max-width: 100%;
 }
 
+.steps {
+  margin: 8px 0 16px;
+  padding-left: 1.2rem;
+  color: var(--muted);
+}
+
 .chips, .followups {
   display: flex;
   flex-wrap: wrap;
